@@ -48,7 +48,7 @@ def generate_structured(prompt: str, name: str, properties: dict) -> dict | None
         response = client.responses.create(
             model="gpt-4o-mini",
             input=prompt,
-            max_output_tokens=4200 if name == "cfm_episode" else 100,
+            max_output_tokens={"cfm_episode": 4200, "cfm_passage": 1800, "cfm_editorial": 320}[name],
             text={"format": {
                 "type": "json_schema",
                 "name": name,
