@@ -5,6 +5,10 @@ on:
     - cron: "15 3 * * 1"
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: "Render a preview artifact only (uses OpenAI; does not publish)."
+        type: boolean
+        default: false
       force_regenerate:
         description: "Force regenerate MP3s (true/false)"
         required: false
@@ -17,8 +21,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: cfm-weekly-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
+    if: github.ref == 'refs/heads/main' || inputs.dry_run == true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -31,6 +40,12 @@ jobs:
 
       - name: Install deps
         run: pip install -r requirements.txt
+
+      - name: Ensure audio duration tools are available
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
 
       - name: Run weekly generator
         env:
@@ -60,28 +75,27 @@ jobs:
         if: env.HAS_MP3 == 'true'
         run: python -u src/tag_mp3s.py
 
-      - name: Move MP3s into docs/media and commit
-        if: env.HAS_MP3 == 'true'
+      - name: Save preview artifact
+        if: env.HAS_MP3 == 'true' && inputs.dry_run == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: cfm-week-preview
+          path: |
+            dist/*.mp3
+            dist/W*_E*.txt
+            dist/week_meta.env
+
+      - name: Update and publish media and RSS together
+        if: env.HAS_MP3 == 'true' && inputs.dry_run != true
         run: |
           mkdir -p "docs/media/$PODCAST_TAG"
           cp dist/*.mp3 "docs/media/$PODCAST_TAG/"
+          python -u src/update_rss.py
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git add "docs/media/$PODCAST_TAG"
-          git commit -m "Add media files for $PODCAST_TAG" || echo "No media changes"
-          git push
-
-      - name: Update RSS feed
-        if: env.HAS_MP3 == 'true'
-        run: python -u src/update_rss.py
-
-      - name: Commit RSS changes
-        if: env.HAS_MP3 == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/podcast.xml
-          git commit -m "Update podcast RSS for $PODCAST_TAG" || echo "No changes"
-          git push
+          git add "docs/media/$PODCAST_TAG" docs/podcast.xml
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish podcast for $PODCAST_TAG"
+            git push
+          fi
