@@ -1,4 +1,4 @@
-name: CFM 2027 corrected audio preview
+name: CFM 2027 context-aware audio preview
 on:
   push:
     branches: [cfm-2027-audio-preview]

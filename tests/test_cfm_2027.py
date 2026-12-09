@@ -16,7 +16,8 @@ from src.episode_formats import NEW_TITLES, expected_mp3_names
 
 ROOT = Path(__file__).resolve().parents[1]
 PASSAGE = " ".join(["Sample spoken scripture reflection and an invitation."] * 40)
-DRAFT = {key: PASSAGE for key in two_episode.PASSAGES}
+SCRIPTURE_PASSAGE = PASSAGE.replace("Sample spoken scripture reflection", "Scripture describes wine at Cana", 1)
+DRAFT = {key: PASSAGE for key in two_episode.PASSAGES} | {"passage_2": SCRIPTURE_PASSAGE}
 BODY = "\n\n".join(DRAFT.values())
 APPROVED = {"approved": True, "passage": 0, "reason": ""}
 BASE = "https://www.churchofjesuschrist.org/study/manual/come-follow-me-for-home-and-church-new-testament-2027/"
@@ -83,6 +84,14 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("Grab a coffee is a modern example", calls[3][0])
         self.assertIn("episode 2", calls[5][0])
         self.assertIn("Prior episode (reference only", calls[5][0])
+
+    @patch("src.two_episode.generate_structured")
+    def test_neutral_examples_do_not_need_context_disambiguation(self, gen):
+        neutral = {key: PASSAGE for key in two_episode.PASSAGES}
+        self.assertEqual(two_episode.editorial_result(neutral), ("approved", 0, ""))
+        gen.assert_not_called()
+        self.assertIsNotNone(two_episode.EXAMPLE_CUE.search("They go for a drink after work."))
+        self.assertIsNotNone(two_episode.EXAMPLE_CUE.search("He ordered a cappuccino."))
 
     @patch("src.two_episode.generate_structured")
     def test_invalid_editorial_response_fails_closed(self, gen):
@@ -157,6 +166,16 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(items[-1].findtext("guid"), "legacy-id")
             finally:
                 os.chdir(previous)
+
+    def test_pace_correction_keeps_the_measured_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with (patch.object(two_episode, "tts_mp3_parts", return_value=[b"audio"]),
+                  patch.object(two_episode, "encode_audio", side_effect=lambda src, dest, *args: dest.write_bytes(b"audio")) as encode,
+                  patch.object(two_episode, "measure_duration", side_effect=[470, 546, 600])):
+                two_episode.record_pair([BODY, BODY], folder, 1)
+            self.assertAlmostEqual(encode.call_args_list[1].args[2], 470 / 546)
+            self.assertEqual(len(list(folder.glob("*.mp3"))), 2)
 
     def test_second_episode_failure_does_not_release_first(self):
         with tempfile.TemporaryDirectory() as tmp:
