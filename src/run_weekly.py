@@ -21,6 +21,8 @@ from src.script_writer import (
     word_count,
 )
 from src.tts import tts_to_mp3
+from src.episode_formats import expected_mp3_names
+from src.two_episode import EXAMPLE_POLICY, get_scripts, record_pair
 
 
 # -----------------------------
@@ -29,6 +31,16 @@ from src.tts import tts_to_mp3
 def load_index(path: str = "cfm_index/cfm_2026_index.json") -> list[dict]:
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def select_curriculum(start_iso: str) -> tuple[int, dict]:
+    # The Church's 2027 curriculum starts December 28, 2026, not January 1.
+    for year in (2026, 2027):
+        weeks = load_index(str(REPO_ROOT / "cfm_index" / f"cfm_{year}_index.json"))
+        lesson = find_week_by_start_date(weeks, start_iso)
+        if lesson:
+            return year, lesson
+    raise SystemExit(f"No dated lesson found for {start_iso}. Use a Monday in the curriculum index.")
 
 
 def strip_show_notes_for_audio(ep_text: str) -> str:
@@ -189,9 +201,6 @@ def main() -> None:
     force = os.getenv("FORCE_REGENERATE", "false").lower() == "true"
     print(f"FORCE_REGENERATE={force}")
 
-    index = load_index()
-    if not index:
-        raise SystemExit("Index is empty: cfm_index/cfm_2026_index.json")
 
     target_start = os.getenv("TARGET_START_DATE", "").strip()
     if target_start:
@@ -201,12 +210,7 @@ def main() -> None:
         start_iso = choose_week_start_date_iso("America/Chicago")
         print(f"Auto-selected start_date={start_iso}")
 
-    week = find_week_by_start_date(index, start_iso)
-    if not week:
-        raise SystemExit(
-            f"No week found in cfm_2026_index.json with start_date={start_iso}.\n"
-            "Verify TARGET_START_DATE or update the index file."
-        )
+    curriculum_year, week = select_curriculum(start_iso)
 
     week_num = int(week["week"])
     week_title = week["title"]
@@ -231,30 +235,35 @@ def main() -> None:
         "PODCAST_WEEK_LABEL={}\n"
         "PODCAST_WEEK_NUM={}\n"
         "PODCAST_WEEK_TITLE={}\n"
-        "PODCAST_SCRIPTURE_BLOCKS={}\n".format(
+        "PODCAST_SCRIPTURE_BLOCKS={}\n"
+        "PODCAST_CURRICULUM_YEAR={}\n"
+        "PODCAST_LESSON_URL={}\n".format(
             esc(tag),
             esc(week_label),
             week_num,
             esc(week_title),
             esc(scripture_blocks),
+            curriculum_year,
+            esc(url),
         ),
         encoding="utf-8",
     )
     print(f"Wrote week metadata: {tag} | {week_label}")
 
     pages_base = github_pages_base()
-    already_url = f"{pages_base}/media/{tag}/W{week_num:02d}_E01.mp3"
-
-    if head_ok(already_url) and not force:
-        print(f"Already published on Pages (found {already_url}). Exiting.")
+    filenames = expected_mp3_names(curriculum_year, week_num)
+    if not force and all(head_ok(f"{pages_base}/media/{tag}/{name}") for name in sorted(filenames)):
+        print(f"Already published all expected MP3s for {tag}. Exiting.")
         return
-    if head_ok(already_url) and force:
-        print("Already published on Pages, but FORCE_REGENERATE=true — continuing anyway.")
 
-    cfm_text = fetch_cfm_week_text(url)
+    cfm_text = fetch_cfm_week_text(url, strict_lesson=curriculum_year == 2027)
     print(f"Fetched CFM text length: {len(cfm_text)} chars")
-
-    master = load_master_prompt()
+    if curriculum_year == 2027:
+        master = load_master_prompt("prompts/master_prompt_2027.txt").replace(
+            "{EXAMPLE_POLICY}", EXAMPLE_POLICY
+        )
+    else:
+        master = load_master_prompt()
     base_prompt = build_prompt(
         master=master,
         week_title=f"Week {week_num}: {week_title}",
@@ -262,7 +271,10 @@ def main() -> None:
         scripture_blocks=scripture_blocks,
         cfm_text=cfm_text,
     )
-
+    if curriculum_year == 2027:
+        scripts = get_scripts(base_prompt)
+        record_pair(scripts, dist, week_num)
+        return
     # Try generation up to 2 times; second time forces exact headers
     scripts_text = ""
     episodes: List[str] = []

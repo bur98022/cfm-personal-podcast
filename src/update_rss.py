@@ -2,18 +2,13 @@ import os
 from pathlib import Path
 from datetime import datetime, timezone
 import xml.etree.ElementTree as ET
+from episode_formats import expected_mp3_names, title_for_code
 
 RSS_PATH = Path("docs/podcast.xml")
 
 ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 ET.register_namespace("itunes", ITUNES_NS)
 
-EPISODE_TITLES = {
-    "E01": "Big Picture & Context",
-    "E02": "Scripture Walkthrough",
-    "E03": "Doctrines & Principles",
-    "E04": "Modern Life Application",
-}
 
 def rfc2822_now() -> str:
     return datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
@@ -33,6 +28,9 @@ def main():
     week_num = os.environ.get("PODCAST_WEEK_NUM", "").strip()
     week_title = os.environ.get("PODCAST_WEEK_TITLE", "").strip()
     scripture_blocks = os.environ.get("PODCAST_SCRIPTURE_BLOCKS", "").strip()
+
+    curriculum_year = int(os.environ.get("PODCAST_CURRICULUM_YEAR", "2026"))
+    lesson_url = os.environ.get("PODCAST_LESSON_URL", "").strip()
 
     # GitHub Pages base
     owner, name = repo.split("/", 1)
@@ -55,6 +53,9 @@ def main():
     if not mp3s:
         raise SystemExit(f"No MP3s found in {media_dir}")
 
+    if curriculum_year == 2027 and {p.name for p in mp3s} != expected_mp3_names(2027, int(week_num)):
+        raise SystemExit("2027 RSS requires the exact two validated MP3s for the week.")
+
     # Add newest items at top
     for mp3 in sorted(mp3s, reverse=True):
         fname = mp3.name
@@ -62,7 +63,7 @@ def main():
         url = f"{media_base}/{fname}"
 
         ecode = fname.split("_")[-1].replace(".mp3", "").strip()  # E01
-        nice_ep = EPISODE_TITLES.get(ecode, ecode)
+        nice_ep = title_for_code(curriculum_year, ecode)
         guid_value = f"{tag}:{fname}"
 
         if guid_value in existing_guids:
@@ -87,7 +88,7 @@ def main():
         desc_el.text = " | ".join([p for p in parts if p])
 
         link_el = ET.SubElement(item, "link")
-        link_el.text = show_link
+        link_el.text = lesson_url if curriculum_year == 2027 and lesson_url else show_link
 
         guid_el = ET.SubElement(item, "guid")
         guid_el.text = guid_value

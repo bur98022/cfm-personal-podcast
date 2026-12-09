@@ -46,23 +46,21 @@ def _chunk_text(text: str, max_chars: int = MAX_TTS_CHARS) -> list[str]:
     flush()
     return chunks
 
-def tts_to_mp3(text: str, voice: str = "alloy", model: str = "tts-1") -> bytes:
-    """
-    Convert potentially-long text to MP3 bytes by chunking and concatenating MP3 data.
-    NOTE: MP3 concatenation is generally playable in most players/podcast apps.
-    """
+def tts_mp3_parts(text: str, voice: str = "alloy", model: str = "tts-1") -> list[bytes]:
+    """Return independent MP3 parts so callers can join them without header artifacts."""
     client = OpenAI()
-
-    chunks = _chunk_text(text)
-    mp3_parts: list[bytes] = []
-
-    for idx, chunk in enumerate(chunks, start=1):
+    parts = []
+    for chunk in _chunk_text(text):
         audio = client.audio.speech.create(
             model=model,
             voice=voice,
             input=chunk,
             response_format="mp3",
         )
-        mp3_parts.append(audio.read())
+        parts.append(audio.read())
+    return parts
 
-    return b"".join(mp3_parts)
+
+def tts_to_mp3(text: str, voice: str = "alloy", model: str = "tts-1") -> bytes:
+    """Legacy output for the 2026 format."""
+    return b"".join(tts_mp3_parts(text, voice, model))

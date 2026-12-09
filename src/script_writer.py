@@ -1,3 +1,4 @@
+import json
 import pathlib
 from openai import OpenAI
 from openai import RateLimitError, APIStatusError
@@ -38,6 +39,40 @@ def generate_scripts(prompt: str, model: str = "gpt-4o-mini") -> str:
         )
     except APIStatusError as e:
         raise SystemExit(f"OpenAI API error: {e}")
+
+
+def generate_structured(prompt: str, name: str, properties: dict) -> dict | None:
+    """Require schema-conforming JSON without changing legacy script generation."""
+    client = OpenAI(timeout=60.0, max_retries=1)
+    try:
+        response = client.responses.create(
+            model="gpt-4o-mini",
+            input=prompt,
+            max_output_tokens={"cfm_episode": 4200, "cfm_passage": 1800, "cfm_editorial": 320}[name],
+            text={"format": {
+                "type": "json_schema",
+                "name": name,
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": list(properties),
+                    "additionalProperties": False,
+                },
+            }},
+        )
+    except RateLimitError:
+        raise SystemExit("OpenAI rate limit or quota issue during structured script generation.")
+    except APIStatusError as exc:
+        raise SystemExit(f"OpenAI HTTP {exc.status_code} during structured script generation.") from None
+    if response.status != "completed":
+        print(f"Structured response ({name}) did not complete: {response.status}")
+        return None
+    try:
+        result = json.loads(response.output_text)
+    except (TypeError, ValueError):
+        return None
+    return result if isinstance(result, dict) else None
 
 
 def shorten_to_word_range(
