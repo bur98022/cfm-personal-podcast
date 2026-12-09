@@ -1,4 +1,4 @@
-name: CFM 2027 script diagnosis
+name: CFM 2027 corrected audio preview
 on:
   push:
     branches: [cfm-2027-audio-preview]
@@ -6,9 +6,9 @@ on:
 permissions:
   contents: read
 jobs:
-  diagnose:
+  preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,30 +17,24 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - name: Reproduce old script gate without recording
+      - run: python -m unittest discover -s tests -q
+      - name: Render first 2027 week without publishing
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TZ: America/Chicago
+          TARGET_START_DATE: '2026-12-28'
+          FORCE_REGENERATE: 'true'
+        run: python -u src/run_weekly.py
+      - name: Verify and tag exactly two MP3s
         run: |
-          python -u - <<'PY'
-          from src import run_weekly as w, two_episode as t
-          from src.script_writer import word_count
-          week = w.select_curriculum('2026-12-28')[1]
-          master = w.load_master_prompt('prompts/master_prompt_2027.txt').replace('{EXAMPLE_POLICY}', t.EXAMPLE_POLICY)
-          lesson = w.fetch_cfm_week_text(week['url'], strict_lesson=True)
-          prompt = w.build_prompt(master, f"Week 1: {week['title']}", '2026-12-28 to 2027-01-03', week['scripture_blocks'], lesson)
-          for attempt in (1, 2):
-              retry = ("\n\nThe prior draft failed validation. Return exactly the two specified headers and "
-                       "1,300–1,500 spoken words per episode, with safe everyday examples. No other headers, "
-                       "outlines, or show notes.") if attempt == 2 else ''
-              draft = t.generate_scripts(prompt + retry)
-              scripts = t.split_pair(draft)
-              if not scripts:
-                  headers = list(t.HEADER_RE.finditer(draft))
-                  print(f'Attempt {attempt} format rejected; found {len(headers)} header(s); total words={word_count(draft)}')
-                  continue
-              counts = [word_count(s) for s in scripts]
-              print(f'Attempt {attempt} passed format; word counts={counts}; expected 1250–1550 each')
-              if all(1250 <= n <= 1550 for n in counts):
-                  print(f'Attempt {attempt} editorial result: {t.passes_editorial_check(scripts)}')
-                  break
-          PY
+          set -a
+          while IFS='=' read -r key value; do export "$key=$value"; done < dist/week_meta.env
+          set +a
+          python -u src/tag_mp3s.py
+          test "$(find dist -maxdepth 1 -type f -name '*.mp3' | wc -l)" -eq 2
+          for audio in dist/W01_E01.mp3 dist/W01_E02.mp3; do
+            test -s "$audio"
+            ffprobe -v error -show_entries format=duration -of csv=p=0 "$audio"
+            ffmpeg -v error -xerror -i "$audio" -f null -
+          done
+          git diff --exit-code -- docs

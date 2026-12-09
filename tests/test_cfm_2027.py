@@ -15,8 +15,10 @@ from src.cfm_fetch import fetch_cfm_week_text
 from src.episode_formats import NEW_TITLES, expected_mp3_names
 
 ROOT = Path(__file__).resolve().parents[1]
-BODY = " ".join(["Sample spoken scripture reflection and an invitation."] * 200)
-PAIR = f"{two_episode.HEADERS[0]}\n{BODY}\n\n{two_episode.HEADERS[1]}\n{BODY}"
+PASSAGE = " ".join(["Sample spoken scripture reflection and an invitation."] * 40)
+DRAFT = {key: PASSAGE for key in two_episode.PASSAGES}
+BODY = "\n\n".join(DRAFT.values())
+APPROVED = {"approved": True}
 BASE = "https://www.churchofjesuschrist.org/study/manual/come-follow-me-for-home-and-church-new-testament-2027/"
 
 
@@ -56,31 +58,50 @@ class CurriculumTests(unittest.TestCase):
 
 
 class ScriptTests(unittest.TestCase):
-    def test_pair_format(self):
-        self.assertEqual(two_episode.split_pair(PAIR), [BODY, BODY])
-        for bad in ("preface\n" + PAIR, PAIR + "\n=== EPISODE 3: UNEXPECTED ===\n" + BODY,
-                    PAIR.replace(two_episode.HEADERS[1], two_episode.HEADERS[0]),
-                    PAIR + "\nSHOW NOTES:\n- Notes"):
-            self.assertEqual(two_episode.split_pair(bad), [])
+    def test_structured_narration(self):
+        self.assertEqual(two_episode.passages_to_script(dict(reversed(list(DRAFT.items())))), BODY)
+        for bad in (None, {"passage_1": "incomplete"},
+                    DRAFT | {"passage_1": "SHOW NOTES:\n- Notes"},
+                    DRAFT | {"passage_1": "   "},
+                    DRAFT | {"passage_2": 100},
+                    DRAFT | {"extra": "Unexpected"}):
+            self.assertIsNone(two_episode.passages_to_script(bad))
 
-    @patch("src.two_episode.generate_scripts")
-    def test_editorial_policy_retries_and_accepts_only_valid_boolean(self, gen):
-        unsafe = PAIR.replace("Sample spoken", "Grab a coffee for the meeting and then consider this", 1)
-        gen.side_effect = [unsafe, '{"approved":false}', PAIR, '{"approved":true}']
+    @patch("src.two_episode.generate_structured")
+    def test_shortness_and_editorial_retries_target_only_failed_episode(self, gen):
+        short = {key: "Seven words aren't enough for this passage." for key in DRAFT}
+        unsafe = DRAFT | {"passage_1": PASSAGE.replace("Sample spoken", "Grab a coffee", 1)}
+        gen.side_effect = [short, unsafe, {"approved": False}, DRAFT, APPROVED, DRAFT, APPROVED]
         self.assertEqual(two_episode.get_scripts("script instruction"), [BODY, BODY])
-        check = gen.call_args_list[1].args[0]
-        self.assertIn("Grab a coffee", check)
-        self.assertIn("wine at Cana", check)
-        self.assertIn("Word of Wisdom", check)
-        gen.side_effect = None
-        gen.return_value = '{"approved":1}'
-        self.assertFalse(two_episode.passes_editorial_check([BODY, BODY]))
+        calls = [call.args for call in gen.call_args_list]
+        self.assertIn("draft has 35 spoken words", calls[1][0])
+        self.assertIn("Grab a coffee", calls[2][0])
+        self.assertIn("wine at Cana", calls[2][0])
+        self.assertIn("Word of Wisdom example policy rejected", calls[3][0])
+        self.assertIn("episode 2", calls[5][0])
+        self.assertIn("Prior episode (reference only", calls[5][0])
 
-    @patch("src.two_episode.generate_scripts")
-    def test_repeated_editorial_failure_stops_before_audio(self, gen):
-        gen.side_effect = [PAIR, '{"approved":false}', PAIR, "not JSON"]
-        with self.assertRaisesRegex(SystemExit, "did not pass"):
+    @patch("src.two_episode.generate_structured")
+    def test_invalid_editorial_response_fails_closed(self, gen):
+        gen.side_effect = [DRAFT, {"approved": 1}, DRAFT, None, DRAFT, {"approved": False}]
+        with self.assertRaisesRegex(SystemExit, "policy rejected.*No audio recorded"):
             two_episode.get_scripts("script instruction")
+        self.assertIn("editorial response unavailable or invalid", gen.call_args_list[2].args[0])
+
+    @patch("src.script_writer.OpenAI")
+    def test_responses_api_requests_strict_schema(self, client):
+        from src.script_writer import generate_structured
+        create = client.return_value.responses.create
+        create.return_value = MagicMock(status="completed", output_text='{"approved": true}')
+        properties = {"approved": {"type": "boolean"}}
+        self.assertEqual(generate_structured("policy", "cfm_editorial", properties), APPROVED)
+        fmt = create.call_args.kwargs["text"]["format"]
+        self.assertEqual(fmt["type"], "json_schema")
+        self.assertTrue(fmt["strict"])
+        self.assertFalse(fmt["schema"]["additionalProperties"])
+        self.assertEqual(fmt["schema"]["required"], ["approved"])
+        create.return_value.status = "incomplete"
+        self.assertIsNone(generate_structured("policy", "cfm_editorial", properties))
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
@@ -101,7 +122,7 @@ class PipelineTests(unittest.TestCase):
                       patch.object(run_weekly, "head_ok", return_value=False),
                       patch.object(run_weekly, "fetch_cfm_week_text", return_value="lesson reference") as loader,
                       patch.object(run_weekly, "load_master_prompt", return_value="{WEEK_TITLE} {SCRIPTURE_BLOCKS} {EXAMPLE_POLICY}"),
-                      patch.object(two_episode, "generate_scripts", side_effect=[PAIR, '{"approved":true}']) as model,
+                      patch.object(two_episode, "generate_structured", side_effect=[DRAFT, APPROVED, DRAFT, APPROVED]) as model,
                       patch.object(two_episode, "tts_mp3_parts", return_value=canned_parts)):
                     run_weekly.main()
                 loader.assert_called_once_with(BASE + "01?lang=eng", strict_lesson=True)
