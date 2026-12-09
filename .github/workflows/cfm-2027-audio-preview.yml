@@ -1,0 +1,38 @@
+name: CFM 2027 audio preview
+on:
+  push:
+    branches: [cfm-2027-audio-preview]
+    paths: [.github/workflows/cfm-2027-audio-preview.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/cfm-2027-audio-preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+      - name: Render two episodes without publishing
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TZ: America/Chicago
+          TARGET_START_DATE: '2026-12-28'
+          FORCE_REGENERATE: 'true'
+        run: python -u src/run_weekly.py
+      - name: Verify output pair
+        run: |
+          test "$(find dist -maxdepth 1 -name '*.mp3' | wc -l)" -eq 2
+          test -s dist/W01_E01.mp3
+          test -s dist/W01_E02.mp3
+          echo 'Verified two recordings. No files or generated scripts were uploaded.'
