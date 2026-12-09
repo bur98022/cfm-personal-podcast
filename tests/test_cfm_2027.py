@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PASSAGE = " ".join(["Sample spoken scripture reflection and an invitation."] * 40)
 DRAFT = {key: PASSAGE for key in two_episode.PASSAGES}
 BODY = "\n\n".join(DRAFT.values())
-APPROVED = {"approved": True}
+APPROVED = {"approved": True, "passage": 0, "reason": ""}
 BASE = "https://www.churchofjesuschrist.org/study/manual/come-follow-me-for-home-and-church-new-testament-2027/"
 
 
@@ -68,25 +68,29 @@ class ScriptTests(unittest.TestCase):
             self.assertIsNone(two_episode.passages_to_script(bad))
 
     @patch("src.two_episode.generate_structured")
-    def test_shortness_and_editorial_retries_target_only_failed_episode(self, gen):
-        short = {key: "Seven words aren't enough for this passage." for key in DRAFT}
-        unsafe = DRAFT | {"passage_1": PASSAGE.replace("Sample spoken", "Grab a coffee", 1)}
-        gen.side_effect = [short, unsafe, {"approved": False}, DRAFT, APPROVED, DRAFT, APPROVED]
+    def test_shortness_and_editorial_retries_target_only_failed_passages(self, gen):
+        short = DRAFT | {"passage_1": "Seven words aren't enough for this passage."}
+        unsafe = PASSAGE.replace("Sample spoken", "Grab a coffee", 1)
+        rejected = {"approved": False, "passage": 1, "reason": "Grab a coffee is a modern example"}
+        gen.side_effect = [short, {"passage_1": unsafe}, rejected, {"passage_1": PASSAGE},
+                           APPROVED, DRAFT, APPROVED]
         self.assertEqual(two_episode.get_scripts("script instruction"), [BODY, BODY])
         calls = [call.args for call in gen.call_args_list]
-        self.assertIn("draft has 35 spoken words", calls[1][0])
+        self.assertEqual(calls[1][1], "cfm_passage")
+        self.assertEqual(set(calls[1][2]), {"passage_1"})
         self.assertIn("Grab a coffee", calls[2][0])
         self.assertIn("wine at Cana", calls[2][0])
-        self.assertIn("Word of Wisdom example policy rejected", calls[3][0])
+        self.assertIn("Grab a coffee is a modern example", calls[3][0])
         self.assertIn("episode 2", calls[5][0])
         self.assertIn("Prior episode (reference only", calls[5][0])
 
     @patch("src.two_episode.generate_structured")
     def test_invalid_editorial_response_fails_closed(self, gen):
-        gen.side_effect = [DRAFT, {"approved": 1}, DRAFT, None, DRAFT, {"approved": False}]
-        with self.assertRaisesRegex(SystemExit, "policy rejected.*No audio recorded"):
+        gen.side_effect = [DRAFT, {"approved": 1}, None, {"approved": False},
+                           {"approved": True, "passage": 2, "reason": ""}]
+        with self.assertRaisesRegex(SystemExit, "editorial response unavailable or invalid.*No audio recorded"):
             two_episode.get_scripts("script instruction")
-        self.assertIn("editorial response unavailable or invalid", gen.call_args_list[2].args[0])
+        self.assertEqual([call.args[1] for call in gen.call_args_list], ["cfm_episode"] + ["cfm_editorial"] * 4)
 
     @patch("src.script_writer.OpenAI")
     def test_responses_api_requests_strict_schema(self, client):
@@ -94,7 +98,7 @@ class ScriptTests(unittest.TestCase):
         create = client.return_value.responses.create
         create.return_value = MagicMock(status="completed", output_text='{"approved": true}')
         properties = {"approved": {"type": "boolean"}}
-        self.assertEqual(generate_structured("policy", "cfm_editorial", properties), APPROVED)
+        self.assertEqual(generate_structured("policy", "cfm_editorial", properties), {"approved": True})
         fmt = create.call_args.kwargs["text"]["format"]
         self.assertEqual(fmt["type"], "json_schema")
         self.assertTrue(fmt["strict"])
