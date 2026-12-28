@@ -50,6 +50,22 @@ class CurriculumTests(unittest.TestCase):
             run_weekly.select_curriculum("2026-12-27")
 
     @patch("src.cfm_fetch.requests.get")
+    def test_english_language_aliases_and_wrong_language_rejected(self, get):
+        url = BASE + "01?lang=eng"
+        uri = "/manual/come-follow-me-for-home-and-church-new-testament-2027/01"
+        content = "Sample lesson text. " * 50
+        for lang in ("en", "eng", "spa", "es", ""):
+            with self.subTest(lang=lang):
+                response = MagicMock(url=url)
+                response.text = f'<article data-content-type="chapter" data-uri="{uri}" lang="{lang}"><div class="body-block">{content}</div></article>'
+                get.return_value = response
+                if lang in ("en", "eng"):
+                    self.assertIn(content.strip(), fetch_cfm_week_text(url, strict_lesson=True))
+                else:
+                    with self.assertRaisesRegex(ValueError, "requested 2027 English lesson"):
+                        fetch_cfm_week_text(url, strict_lesson=True)
+
+    @patch("src.cfm_fetch.requests.get")
     def test_wrong_lesson_rejected(self, get):
         response = MagicMock(url=BASE + "01?lang=eng")
         response.text = '<article data-content-type="chapter" data-uri="/manual/wrong" lang="eng"><div class="body-block">Wrong</div></article>'

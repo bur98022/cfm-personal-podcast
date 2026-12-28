@@ -40,7 +40,7 @@ def fetch_cfm_week_text(url: str, timeout: int = 30, *, strict_lesson: bool = Fa
                 or urlsplit(resp.url).hostname != requested.hostname
                 or not article
                 or article.get("data-uri") != expected_uri
-                or article.get("lang") != "eng"
+                or article.get("lang") not in ("en", "eng")
                 or not article.select_one(".body-block")):
             raise ValueError("The Church site did not return the requested 2027 English lesson.")
         root = article
